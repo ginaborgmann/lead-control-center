@@ -35,8 +35,7 @@ Deno.serve(async (req) => {
     });
     const { data: { user }, error } = await client.auth.getUser(auth.slice(7));
     if (error || !user) return reply({ error: "Bitte erneut anmelden." }, 401);
-    const { data: admin, error: checkError } = await client
-      .from("app_admins").select("user_id").eq("user_id", user.id).maybeSingle();
+    const { data: admin, error: checkError } = await client.rpc("is_app_admin");
     if (checkError) return reply({ error: "Admin-Freigabe konnte nicht geprüft werden." }, 503);
     if (!admin) return reply({ error: "Admin-Freigabe fehlt." }, 403);
 

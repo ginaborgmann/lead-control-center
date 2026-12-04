@@ -814,9 +814,47 @@ function lock(text) {
   if ($("suggestions").open) $("suggestions").close();
   loginStatus(text);
 }
+let passwordDeadline = 0;
+let passwordTimer;
+function passwordExpiry(session) {
+  try {
+    const payload = JSON.parse(atob(session.access_token.split(".")[1].replace(/-/g,"+").replace(/_/g,"/")));
+    const timestamps = (payload.amr || []).filter(entry => entry.method === "password" &&
+      Number.isFinite(entry.timestamp) && entry.timestamp <= Date.now()/1000 + 60).map(entry => entry.timestamp);
+    return timestamps.length ? Math.max(...timestamps)*1000 + 4*60*60*1000 : 0;
+  } catch { return 0; }
+}
+function enforcePasswordDeadline() {
+  if (recovery || !passwordDeadline || Date.now() < passwordDeadline) return;
+  passwordDeadline = 0;
+  clearTimeout(passwordTimer);
+  lock("Die vier Stunden sind abgelaufen. Bitte erneut mit deinem Passwort anmelden.");
+  void client.auth.signOut({scope:"local"});
+}
+function armPasswordDeadline(session) {
+  clearTimeout(passwordTimer);
+  passwordDeadline = passwordExpiry(session);
+  if (passwordDeadline <= Date.now()) {
+    passwordDeadline = 1;
+    enforcePasswordDeadline();
+    return false;
+  }
+  passwordTimer = setTimeout(enforcePasswordDeadline,passwordDeadline-Date.now());
+  return true;
+}
+window.addEventListener("focus",enforcePasswordDeadline);
+document.addEventListener("visibilitychange",enforcePasswordDeadline);
+document.addEventListener("submit",event => {
+  if (!$("app").hidden && passwordDeadline && Date.now() >= passwordDeadline) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    enforcePasswordDeadline();
+  }
+},true);
 async function open(session) {
   if (!session) { lock("Bitte als Administrator anmelden."); return; }
-  const result = await client.from("app_admins").select("user_id").eq("user_id",session.user.id).maybeSingle();
+  if (!armPasswordDeadline(session)) return;
+  const result = await client.rpc("is_app_admin");
   if (result.error || !result.data) {
     lock(result.error ? "Admin-Freigabe konnte nicht geprüft werden." : "Dieses Konto ist für das Dashboard nicht freigeschaltet.");
     return;
@@ -884,8 +922,11 @@ async function init() {
   const params = new URLSearchParams(location.hash.slice(1));
   const recoveryLink = params.get("type") === "recovery";
   const authLinkError = params.has("error_code");
-  client.auth.onAuthStateChange(event => {
+  client.auth.onAuthStateChange((event,session) => {
     if (event === "PASSWORD_RECOVERY" && !recovery) showRecovery();
+    if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+      if (!recovery && session) armPasswordDeadline(session);
+    }
     if (event === "SIGNED_OUT" && !$("app").hidden) lock("Bitte erneut anmelden.");
   });
   const result = await client.auth.getSession();
