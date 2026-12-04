@@ -1,0 +1,1 @@
+revoke truncate,references,trigger on public.sales_partners,public.lead_orders,public.lead_suppliers from anon,authenticated;
