@@ -807,6 +807,8 @@ function lock(text) {
   refreshVersion++;
   data = null;
   $("workspace").replaceChildren();
+  $("suggest-content").replaceChildren();
+  login.querySelectorAll('input[type="password"]').forEach(field => { field.value = ""; });
   $("app").hidden = true;
   $("gb-connect").hidden = false;
   if ($("suggestions").open) $("suggestions").close();
