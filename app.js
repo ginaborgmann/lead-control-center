@@ -886,7 +886,7 @@ function mfaForm(factorId, qr = null) {
     '<div class="gb-actions"><button>Code bestätigen</button><button type="button" id="mfa-cancel" formnovalidate>Abmelden</button></div><p id="login-status" role="status"></p>';
   if (qr) {
     const image = document.createElement("img");
-    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(qr);
+    image.src = qr.startsWith("data:image/svg+xml") ? qr : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(qr);
     image.alt = "QR-Code für deine Authenticator-App";
     image.width = 200;
     image.height = 200;
