@@ -20,6 +20,8 @@ type ReonicUser = {
 };
 
 Deno.serve(async (req) => {
+  const origin = req.headers.get("Origin");
+  if (origin && origin !== allowedOrigin) return reply({error:"Zugriff von dieser Webseite abgelehnt."},403);
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   if (req.method !== "POST") return reply({ error: "Methode nicht erlaubt." }, 405);
 
