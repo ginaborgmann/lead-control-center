@@ -20,6 +20,8 @@ type ReonicUser = {
 };
 
 Deno.serve(async (req) => {
+  const origin = req.headers.get("Origin");
+  if (origin && origin !== allowedOrigin) return reply({error:"Zugriff von dieser Webseite abgelehnt."},403);
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   if (req.method !== "POST") return reply({ error: "Methode nicht erlaubt." }, 405);
 
@@ -41,7 +43,17 @@ Deno.serve(async (req) => {
     const apiKey = Deno.env.get("REONIC_API_KEY");
     if (!apiKey) return reply({ error: "Der Reonic-Schlüssel fehlt in Supabase." }, 500);
     const server = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: options });
-    const body = await req.json();
+    const raw = await req.text();
+    if (raw.length > 4096) return reply({error:"Anfrage zu groß."},413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return reply({error:"Ungültige Anfrage."},400); }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return reply({error:"Ungültige Anfrage."},400);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    for (const key of ["lead_id","partner_id","order_id","supplier_id"]) {
+      if (body[key] != null && body[key] !== "" && (typeof body[key] !== "string" || !uuid.test(body[key]))) {
+        return reply({error:"Ungültige Referenz."},400);
+      }
+    }
     const headers = { "X-Authorization": apiKey, Accept: "application/json", "Reonic-Cache-Control": "no-cache" };
     const api = async (path: string, payload?: object) => {
       const result = await fetch("https://api.reonic.com/rest/v3/" + path, {
