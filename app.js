@@ -201,9 +201,13 @@ function dashboard() {
 let leadTab = "open";
 let leadMode = "list";
 
+function assignmentVisible(assignment,now = Date.now()) {
+  const assigned = Date.parse(assignment.reonic_synced_at || assignment.assigned_at);
+  return Number.isFinite(assigned) && now - assigned < 5*24*60*60*1000;
+}
 function leads() {
   const openCount = data.leads.filter(isOpenLead).length;
-  const assignedCount = data.assignments.length;
+  const assignedCount = data.assignments.filter(assignment => assignmentVisible(assignment)).length;
   return panel('<div class="panel-head"><h2>Leads zur Zuweisung</h2>' +
     btn("+ Lead hinzufügen", 'data-command="new-lead"') + '</div><div id="new-lead" hidden>' + fields("lead", input("Kundenname", "customer_name", "", 'required maxlength="250"') +
     input("Deutsche PLZ", "postal_code", "", zipAttr + " required") + input("E-Mail", "email", "", 'type="email"') +
@@ -294,7 +298,7 @@ function renderRecords() {
   if (!$("records")) return;
   if (view === "leads") {
     const assigned = leadTab === "assigned";
-    const list = data.leads.filter(l => (assigned ? Boolean(data.assignments.find(a => a.lead_id === l.id)) : isOpenLead(l)) &&
+    const list = data.leads.filter(l => (assigned ? data.assignments.some(a => a.lead_id === l.id && assignmentVisible(a)) : isOpenLead(l)) &&
       matchesLeadStatus(l) && matches(l.customer_name,l.postal_code,l.source,l.email,l.phone));
     list.sort((a,b) => b.created_at.localeCompare(a.created_at));
     $("records").innerHTML = '<table><thead><tr><th>Lead / Kundenkontakt</th><th>PLZ' +
@@ -405,6 +409,7 @@ function orderGroup(orders) {
 }
 function orderRecord(o) {
   const assigned = data.assignments.filter(a => a.order_id === o.id);
+  const visibleAssigned = assigned.filter(assignment => assignmentVisible(assignment));
   const counted = assigned.filter(a => confirmed(a) && (o.order_type !== "weekly" ||
     weekStart(a.reonic_synced_at || a.assigned_at) === weekStart(Date.now()))).length;
   const progress = (o.quantity == null ? "Menge offen" : o.quantity + " bestellt") + " · " + counted +
@@ -416,7 +421,7 @@ function orderRecord(o) {
     esc(supplier) + ' · <strong>' + esc(volume) + '</strong> · ' +
     esc(orderStatuses[o.status] || o.status) + " · " + date(o.created_at),
     "<p>" + esc(supplierFor(o.supplier_id)) + " · " + progress + "</p>" + orderForm(o) +
-    (assigned.length ? "<ul>" + assigned.map(a => "<li>" + esc(data.leads.find(l => l.id === a.lead_id)?.customer_name) + " · " + date(a.assigned_at) + "</li>").join("") + "</ul>" : "") + historyFor("lead_orders",o.id,orderStatuses));
+    (visibleAssigned.length ? "<ul>" + visibleAssigned.map(a => "<li>" + esc(data.leads.find(l => l.id === a.lead_id)?.customer_name) + " · " + date(a.assigned_at) + "</li>").join("") + "</ul>" : "") + historyFor("lead_orders",o.id,orderStatuses));
 }
 
 async function validZip(zip) {
@@ -829,7 +834,7 @@ function enforcePasswordDeadline() {
   passwordDeadline = 0;
   clearTimeout(passwordTimer);
   lock("Die vier Stunden sind abgelaufen. Bitte erneut mit deinem Passwort anmelden.");
-  void client.auth.signOut({scope:"local"});
+  setTimeout(() => { void client.auth.signOut({scope:"local"}); },0);
 }
 function armPasswordDeadline(session) {
   clearTimeout(passwordTimer);
