@@ -274,7 +274,7 @@ function orderForm(o) {
 }
 
 function settings() {
-  return panel('<h2>Lead-Verteilung</h2><p>Deutsche PLZ · Luftlinie zwischen PLZ-Mittelpunkten. Die Vorschläge sind nach Fahrtweg sortiert. Bei gleichem Fahrtweg zählt die höhere Priorität. Priorität und Einsatzradius sind pro Verkäufer einstellbar.</p>' +
+  return panel('<h2>Anmeldeschutz</h2><p>Nach vier Stunden ist dein Passwort erneut erforderlich.</p><p>' + (mfaEnabled ? 'Zwei-Faktor-Anmeldung ist für dein Konto aktiv.' : 'Zusätzlichen Schutz mit einem Code aus deiner Authenticator-App einrichten.') + '</p>' + (mfaEnabled ? '' : btn('Authenticator einrichten', 'type="button" data-command="mfa-setup"'))) + panel('<h2>Lead-Verteilung</h2><p>Deutsche PLZ · Luftlinie zwischen PLZ-Mittelpunkten. Die Vorschläge sind nach Fahrtweg sortiert. Bei gleichem Fahrtweg zählt die höhere Priorität. Priorität und Einsatzradius sind pro Verkäufer einstellbar.</p>' +
     '<p>Eine Bestellung ist bei der Zuweisung optional.</p><p>PLZ-Daten von <a href="https://www.geonames.org/export/zip/">GeoNames</a>, CC BY 4.0. Je PLZ wurden die Koordinaten der Einträge mit der höchsten Genauigkeitsstufe gemittelt.</p>') +
     panel('<h2>Lead-Anbieter</h2>' + supplierForm({ active: true }) + data.suppliers.map(s => record(esc(s.name), supplierForm(s))).join(""));
 }
@@ -833,6 +833,8 @@ function enforcePasswordDeadline() {
   if (recovery || !passwordDeadline || Date.now() < passwordDeadline) return;
   passwordDeadline = 0;
   clearTimeout(passwordTimer);
+  mfaFactor = null;
+  login.innerHTML = initialLogin;
   lock("Die vier Stunden sind abgelaufen. Bitte erneut mit deinem Passwort anmelden.");
   setTimeout(() => { void client.auth.signOut({scope:"local"}); },0);
 }
@@ -859,6 +861,7 @@ document.addEventListener("submit",event => {
 async function open(session) {
   if (!session) { lock("Bitte als Administrator anmelden."); return; }
   if (!armPasswordDeadline(session)) return;
+  if (!await checkMfa()) return;
   const result = await client.rpc("is_app_admin");
   if (result.error || !result.data) {
     lock(result.error ? "Admin-Freigabe konnte nicht geprüft werden." : "Dieses Konto ist für das Dashboard nicht freigeschaltet.");
@@ -871,7 +874,62 @@ async function open(session) {
   await refresh();
   void refreshReonic();
 }
+
+let mfaFactor = null;
+let mfaEnabled = false;
+function mfaForm(factorId, qr = null) {
+  lock("Bitte den sechsstelligen Code aus deiner Authenticator-App eingeben.");
+  mfaFactor = factorId;
+  login.innerHTML = '<div class="gb-brand">G.B</div><h2>' + (qr ? 'Authenticator einrichten' : 'Sicherheitscode') + '</h2>' +
+    (qr ? '<p>Scanne diesen QR-Code mit deiner Authenticator-App. Bewahre den Zugang zu dieser App sicher auf. Bei Verlust ist eine Wiederherstellung durch den Projektadministrator nötig.</p><div id="mfa-qr"></div>' : '') +
+    input("Sechsstelliger Code", "mfa_code", "", 'inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required') +
+    '<div class="gb-actions"><button>Code bestätigen</button><button type="button" id="mfa-cancel" formnovalidate>Abmelden</button></div><p id="login-status" role="status"></p>';
+  if (qr) {
+    const image = document.createElement("img");
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(qr);
+    image.alt = "QR-Code für deine Authenticator-App";
+    image.width = 200;
+    image.height = 200;
+    $("mfa-qr").append(image);
+  }
+  login.elements.mfa_code.focus();
+}
+async function checkMfa() {
+  const factors = await client.auth.mfa.listFactors();
+  fail(factors.error);
+  const factor = factors.data.totp.find(row => row.status === "verified");
+  mfaEnabled = Boolean(factor);
+  if (!factor) return true;
+  const assurance = await client.auth.mfa.getAuthenticatorAssuranceLevel();
+  fail(assurance.error);
+  if (assurance.data.currentLevel === "aal2") return true;
+  mfaForm(factor.id);
+  return false;
+}
+document.addEventListener("click", async event => {
+  const button = event.target.closest('[data-command="mfa-setup"]');
+  if (!button || !client) return;
+  button.disabled = true;
+  try {
+    const factors = await client.auth.mfa.listFactors();
+    fail(factors.error);
+    if (factors.data.totp.some(row => row.status === "verified")) {
+      mfaEnabled = true;
+      render();
+      return;
+    }
+    for (const factor of factors.data.totp.filter(row => row.status !== "verified")) {
+      fail((await client.auth.mfa.unenroll({factorId:factor.id})).error);
+    }
+    const result = await client.auth.mfa.enroll({factorType:"totp",friendlyName:"G.B Lead Control Center"});
+    fail(result.error);
+    mfaForm(result.data.id,result.data.totp.qr_code);
+  } catch { message("Authenticator konnte nicht vorbereitet werden. Bitte erneut anmelden und noch einmal versuchen."); }
+  finally { button.disabled = false; }
+});
+
 function showRecovery() {
+  mfaFactor = null;
   recovery = true;
   lock("Wähle ein neues Passwort.");
   login.innerHTML = '<div class="gb-brand">G.B</div><h2>Passwort zurücksetzen</h2>' +
@@ -886,6 +944,16 @@ login.addEventListener("submit",async event => {
   const submitting = event.submitter;
   submitting.disabled = true;
   try {
+    if (mfaFactor) {
+      const result = await client.auth.mfa.challengeAndVerify({factorId:mfaFactor,code:values.mfa_code});
+      if (result.error) throw Error("Der Code ist ungültig oder abgelaufen. Bitte den aktuellen Code eingeben.");
+      mfaFactor = null;
+      login.innerHTML = initialLogin;
+      const session = await client.auth.getSession();
+      fail(session.error);
+      await open(session.data.session);
+      return;
+    }
     if (recovery) {
       if (values.new_password !== values.confirm_password) throw Error("Die Passwörter stimmen nicht überein.");
       fail((await client.auth.updateUser({password:values.new_password})).error);
@@ -905,6 +973,14 @@ login.addEventListener("submit",async event => {
   finally { submitting.disabled = false; }
 });
 login.addEventListener("click",async event => {
+  if (event.target.id === "mfa-cancel" && client) {
+    const result = await client.auth.signOut({scope:"local"});
+    if (result.error) { loginStatus("Abmeldung fehlgeschlagen. Bitte erneut versuchen."); return; }
+    mfaFactor = null;
+    login.innerHTML = initialLogin;
+    lock("Abgemeldet.");
+    return;
+  }
   if (event.target.id !== "reset" || !client) return;
   const email = login.elements.email;
   if (!email.value || !email.reportValidity()) { loginStatus("Bitte zuerst deine E-Mail-Adresse eingeben."); email.focus(); return; }
