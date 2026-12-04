@@ -104,6 +104,7 @@ function render() {
     else button.removeAttribute("aria-current");
   });
   if (!data) return;
+  scheduleContactExpiry();
   const views = { dashboard, leads, partners, orders, settings, "follow-up": followUpView };
   $("workspace").innerHTML = views[view]();
   renderRecords();
@@ -201,14 +202,28 @@ function dashboard() {
 let leadTab = "open";
 let leadMode = "list";
 
+let contactExpiryTimer;
+function scheduleContactExpiry() {
+  clearTimeout(contactExpiryTimer);
+  if (!data) return;
+  const now = Date.now();
+  const deadlines = data.assignments.map(a => Date.parse(a.reonic_synced_at || a.assigned_at) + 24*60*60*1000)
+    .filter(deadline => Number.isFinite(deadline) && deadline > now);
+  if (!deadlines.length) return;
+  contactExpiryTimer = setTimeout(function expire() {
+    if (!data || $("app").hidden) return;
+    if (saving) { contactExpiryTimer = setTimeout(expire,1000); return; }
+    render();
+  },Math.min(...deadlines)-now+20);
+}
 function assignmentVisible(assignment,now = Date.now()) {
   const assigned = Date.parse(assignment.reonic_synced_at || assignment.assigned_at);
-  return Number.isFinite(assigned) && now - assigned < 5*24*60*60*1000;
+  return Number.isFinite(assigned) && now - assigned < 24*60*60*1000;
 }
 function leads() {
   const openCount = data.leads.filter(isOpenLead).length;
   const assignedCount = data.assignments.filter(assignment => assignmentVisible(assignment)).length;
-  return panel('<div class="panel-head"><h2>Leads zur Zuweisung</h2>' +
+  return panel('<p class="muted">Zugewiesene Kundenkontakte werden hier nur 24 Stunden nach der Zuweisung angezeigt.</p><div class="panel-head"><h2>Leads zur Zuweisung</h2>' +
     btn("+ Lead hinzufügen", 'data-command="new-lead"') + '</div><div id="new-lead" hidden>' + fields("lead", input("Kundenname", "customer_name", "", 'required maxlength="250"') +
     input("Deutsche PLZ", "postal_code", "", zipAttr + " required") + input("E-Mail", "email", "", 'type="email"') +
     input("Telefon", "phone", "", 'type="tel"') + input("Lead-Anbieter", "source") + input("Notizen", "notes"), "Lead speichern")+
@@ -811,6 +826,7 @@ const initialLogin = login.innerHTML;
 function lock(text) {
   refreshVersion++;
   data = null;
+  clearTimeout(contactExpiryTimer);
   $("workspace").replaceChildren();
   $("suggest-content").replaceChildren();
   login.querySelectorAll('input[type="password"]').forEach(field => { field.value = ""; });
